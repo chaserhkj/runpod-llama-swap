@@ -1,0 +1,40 @@
+ARG BASE_LLAMA_CPP_TAG=server-cuda
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda
+ARG TORCH_BACKEND=cu128
+ARG LLAMA_SWAP_VER=160
+
+# Link base image binaries to system-default locations
+RUN ln -s /app/llama-server /usr/local/bin && \
+    ln -s /app/*.so /usr/local/lib && \
+    (cd /usr/local/lib; for l in /usr/local/lib/*.so; do ln -s $l $l.1; done)
+
+# Install uv from official distro-less image
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin
+
+# Setup 
+ENV VIRTUAL_ENV=/vllm-venv PATH=$PATH:/vllm-venv/bin
+
+# Install vLLM latest stable version, w/ LMCache
+RUN uv venv -p 3.12 --seed && uv pip install vllm lmcache --torch-backend=${TORCH_BACKEND}
+
+# Install huggingface_hub[cli], for downloading models
+RUN uv pip install "huggingface_hub[cli]"
+
+# Install other utils
+RUN --mount=type=cache,target=/var/cache/apt,id=apt \
+    apt-get update && apt-get install -y wget tini
+
+# Install llama-swap
+RUN mkdir -p /llama-swap && cd /llama-swap && \
+    wget https://github.com/mostlygeek/llama-swap/releases/download/v160/llama-swap_${LLAMA_SWAP_VER}_linux_amd64.tar.gz && \
+    tar -xf llama-swap_${LLAMA_SWAP_VER}_linux_amd64.tar.gz && rm llama-swap_${LLAMA_SWAP_VER}_linux_amd64.tar.gz && \
+    ln -s /llama-swap/llama-swap /usr/local/bin
+
+# Setup llama-swap config, we use fetched-config.yaml by default, but this symlink
+# can be overridden to point to other config files
+RUN cd /llama-swap && ln -s fetched-config.yaml config.yaml
+
+COPY --chmod=755 pod-entrypoint.sh /entrypoint.sh
+
+ENTRYPOINT ["tini", "--"]
+CMD ["/entrypoint.sh"]
